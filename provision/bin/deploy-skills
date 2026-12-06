@@ -39,7 +39,9 @@ else
       echo "upgrade it, or set GCS_ALLOW_CLASSICAL_KEX=1 to deploy over a classical exchange" >&2
       exit 1
     }
-    SSH_CMD+=(-o "KexAlgorithms=$KEX")
+    # -S none: never reuse a ControlMaster connection, which would keep whatever exchange it
+    # was opened with and make KexAlgorithms a no-op.
+    SSH_CMD+=(-S none -o "KexAlgorithms=$KEX")
   fi
   CG="$("${SSH_CMD[@]}" "root@$SSH_HOST" 'getent passwd cs-gated | cut -d: -f6')"
   [ -n "$CG" ] || { echo "cs-gated not found on $SSH_HOST" >&2; exit 1; }

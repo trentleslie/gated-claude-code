@@ -74,6 +74,7 @@ def test_remote_deploy_offers_only_hybrid_pq_kex(tmp_path, offered):
     assert [c.split()[0] for c in calls] == ["ssh", "rsync", "ssh"]
     for call in calls:
         assert _kex_option(call) == offered, call
+        assert " -S none " in call, f"connection sharing not disabled: {call}"
 
 
 def test_remote_deploy_fails_closed_without_hybrid_kex(tmp_path):
