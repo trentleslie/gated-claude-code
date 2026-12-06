@@ -7,6 +7,17 @@ SRC="$HERE/skills/"
 DEST=""
 SSH_HOST="${GCS_BOX:-10.0.0.96}"
 KEY="${GCS_KEY:-$HOME/.ssh/id_ed25519_phenome}"
+
+# Root SSH to the box must use a hybrid post-quantum key exchange, so a recorded session cannot be
+# decrypted later by a quantum attacker. Offering ONLY hybrid algorithms makes the handshake fail
+# against a host that lacks them (OpenSSH older than 9.0 by default), instead of silently
+# downgrading to a classical exchange. The Ed25519 key itself stays: OpenSSH has no post-quantum
+# signature key type yet. GCS_ALLOW_CLASSICAL_KEX=1 skips the check (emergency use; it warns).
+pq_kex() {
+  ssh -Q kex 2>/dev/null \
+    | grep -E '^(mlkem768x25519-sha256|sntrup761x25519-sha512(@openssh\.com)?)$' \
+    | paste -sd, -
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --dest) DEST="${2:?--dest needs a dir}"; shift 2;;
@@ -18,9 +29,21 @@ if [ -n "$DEST" ]; then
   mkdir -p "$DEST"
   rsync "${RSYNC_OPTS[@]}" "$SRC" "$DEST/"
 else
-  CG="$(ssh -i "$KEY" "root@$SSH_HOST" 'getent passwd cs-gated | cut -d: -f6')"
+  SSH_CMD=(ssh -i "$KEY")
+  if [ "${GCS_ALLOW_CLASSICAL_KEX:-0}" = "1" ]; then
+    echo "WARNING: GCS_ALLOW_CLASSICAL_KEX=1, hybrid post-quantum key exchange NOT enforced" >&2
+  else
+    KEX="$(pq_kex || true)"
+    [ -n "$KEX" ] || {
+      echo "local ssh offers no hybrid post-quantum key exchange (need OpenSSH 8.5+, 9.0+ preferred);" >&2
+      echo "upgrade it, or set GCS_ALLOW_CLASSICAL_KEX=1 to deploy over a classical exchange" >&2
+      exit 1
+    }
+    SSH_CMD+=(-o "KexAlgorithms=$KEX")
+  fi
+  CG="$("${SSH_CMD[@]}" "root@$SSH_HOST" 'getent passwd cs-gated | cut -d: -f6')"
   [ -n "$CG" ] || { echo "cs-gated not found on $SSH_HOST" >&2; exit 1; }
-  rsync "${RSYNC_OPTS[@]}" -e "ssh -i $KEY" "$SRC" "root@$SSH_HOST:$CG/.claude/skills/"
-  ssh -i "$KEY" "root@$SSH_HOST" "chown -R cs-gated:cs-gated '$CG/.claude/skills'"
+  rsync "${RSYNC_OPTS[@]}" -e "${SSH_CMD[*]}" "$SRC" "root@$SSH_HOST:$CG/.claude/skills/"
+  "${SSH_CMD[@]}" "root@$SSH_HOST" "chown -R cs-gated:cs-gated '$CG/.claude/skills'"
   echo "deployed to $SSH_HOST:$CG/.claude/skills"
 fi

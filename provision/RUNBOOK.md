@@ -122,6 +122,7 @@ docs/solutions/.../claude-science-remote-warp-cloudflare-access-2026-07-06.md, a
 - Daemon: systemd `claude-science.service` (User=cs-gated, `serve --no-browser --no-auto-update --host 127.0.0.1 --port 8002`, ExecStartPre orphan-guard). bwrap 0.11 on PATH satisfies the >=0.8 requirement.
 - Proxy: systemd `claude-science-proxy.service` = caddy on `:8000`, Caddyfile at `/home/cs-gated/claude-science-proxy.Caddyfile` rewriting Host->localhost + Origin->http://localhost:8002.
 - Access: WARP-direct `http://10.0.0.50:8000` (caddy). No cloudflared/DNS (public subdomain deferred = optional Cloudflare step).
+- Transport: caddy on `:8000` serves **plain HTTP by design** (no TLS, no certificate); see "Transport crypto posture" at the end of this file before enabling TLS on it.
 - Login: `ssh root@10.0.0.50 cs-url` prints a single-use nonce URL rewritten to the WARP host. Expect ONE org-adoption re-login on first auth (recipe step G).
 - Health verified: daemon :8002 -> 401, caddy :8000 -> 401, WARP 10.0.0.50:8000 -> 401 (token gate, not forbidden-host).
 
@@ -259,3 +260,42 @@ TIME box (2026-07-20): outward sync ~2s; cs-gated denied the mirror dir; a root-
 the workspace and was --deleted on next sync; JupyterLab (root) reads the mirror. The operator opens notebooks
 at JupyterLab `base_url=procedures/<vm-id>/processing` and runs the gate-suppressed tables against real data
 there (the gate isolates the model, not the authorized human).
+
+## Transport crypto posture (quantum-readiness audit, 2026-12-05)
+
+The repo itself has no RSA or elliptic-curve code (only `hashlib` SHA-256 and `hmac`). The exposure is
+in the transports the operators run. Nothing below was checked against a live host when this section was
+written: the commands are the check, so run them and record the result here.
+
+**Caddy proxy on `:8000`.** The Caddyfile lives on the VM (`/home/cs-gated/claude-science-proxy.Caddyfile`),
+not in this repo. As documented above it serves plain HTTP reached over WARP, so there is no TLS handshake
+to harden; confidentiality on that hop is whatever WARP provides. Confirm that is still true, as root on
+the VM:
+```bash
+grep -nE 'tls|https://|:443|curves' /home/cs-gated/claude-science-proxy.Caddyfile   # expect no output
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/                   # expect 401 over plain HTTP
+```
+If TLS is ever enabled on this proxy:
+- Use a Caddy build that offers the hybrid `x25519mlkem768` key exchange, compiled with Go 1.24 or newer.
+  Check with `caddy version` and `caddy build-info | grep -E '^go'`.
+- Leave curve preferences at the defaults: no `curves` line in a `tls` block and no `tls_curves` in a
+  `reverse_proxy` transport. An explicit list is how the hybrid exchange gets dropped.
+- Verify from a client: `openssl s_client -connect HOST:PORT -groups X25519MLKEM768 </dev/null` (needs
+  OpenSSL 3.5+) should complete the handshake.
+
+**Root SSH to the VMs.** `provision/bin/deploy-skills` offers only hybrid post-quantum key exchanges
+(`mlkem768x25519-sha256`, `sntrup761x25519-sha512`), so a deploy fails at the handshake against a host that
+lacks them instead of downgrading. A host needs OpenSSH 9.0+ (hybrid on by default; 9.9+ adds ML-KEM).
+Check a host with:
+```bash
+ssh -i "$KEY" root@"$VM" 'ssh -V; sshd -T | grep -i "^kexalgorithms"'   # expect sntrup761x25519 or mlkem768x25519 listed
+```
+`GCS_ALLOW_CLASSICAL_KEX=1` skips the enforcement and warns; use it only to reach a host in order to
+upgrade it. Other SSH paths (`scripts/verify_deploy_parity.sh`, the manual `ssh root@...` commands in this
+file) use whatever your ssh client negotiates, which is hybrid by default on OpenSSH 9.0+ at both ends. To
+force it everywhere, add `KexAlgorithms` for these hosts to `~/.ssh/config`.
+
+**Ed25519 operator key (`~/.ssh/id_ed25519_phenome`).** Quantum-breakable in principle, and kept on
+purpose: OpenSSH has no post-quantum signature key type to move to yet. A signature key cannot be attacked
+retroactively the way recorded key exchanges can, so the hybrid exchange above is the part that matters
+today. Revisit when OpenSSH ships a post-quantum key type.
