@@ -290,6 +290,22 @@ Check a host with:
 ```bash
 ssh -i "$KEY" root@"$VM" 'ssh -V; sshd -T | grep -i "^kexalgorithms"'   # expect sntrup761x25519 or mlkem768x25519 listed
 ```
+**Checked 2026-12-05 from the operator desktop (OpenSSH 9.6p1 client):** `10.0.0.16` and `10.0.0.29`
+(the `verify_deploy_parity.sh` defaults) run OpenSSH 8.9p1 and **refuse a hybrid-only handshake**
+(`no matching key exchange method found`). Their offer is `curve25519-sha256@libssh.org, ecdh-sha2-nistp256,
+diffie-hellman-group-exchange-sha256, diffie-hellman-group14-sha1, diffie-hellman-group16-sha512,
+diffie-hellman-group18-sha512`. The cause is not the OpenSSH version (8.9p1 supports
+`sntrup761x25519-sha512@openssh.com`): a sibling VM built from the same image has an explicit
+`KexAlgorithms` line in `/etc/ssh/sshd_config` with exactly that list. Login to .16 and .29 was not
+possible (key not authorized on those VMs), so their own config file was not read. `10.0.0.50` and
+`10.0.0.96` had no route. Until a host is fixed, `deploy-skills` refuses it. Fix, as root on the host,
+keeping a second session open while you do it:
+```bash
+grep -n '^KexAlgorithms' /etc/ssh/sshd_config          # the pinned list
+sed -i.bak-pqkex 's/^KexAlgorithms /KexAlgorithms sntrup761x25519-sha512@openssh.com,/' /etc/ssh/sshd_config
+sshd -t && systemctl reload ssh                        # then confirm from a NEW connection before closing the old one
+```
+
 `GCS_ALLOW_CLASSICAL_KEX=1` skips the enforcement and warns; use it only to reach a host in order to
 upgrade it. Other SSH paths (`scripts/verify_deploy_parity.sh`, the manual `ssh root@...` commands in this
 file) use whatever your ssh client negotiates, which is hybrid by default on OpenSSH 9.0+ at both ends. To
